@@ -1,0 +1,71 @@
+name: Verify issue 10680
+
+on:
+  push:
+    branches:
+      - fix/10680-acp-summarize-working-dir
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CARGO_INCREMENTAL: "0"
+      RUST_MIN_STACK: "8388608"
+      BASE_COMMIT: 192b5db8b947f91e8a6ceca67b4773dc28ae6169
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+
+      - name: Record trees
+        run: |
+          echo "BASE_COMMIT=$BASE_COMMIT"
+          echo "BASE_TREE=$(git rev-parse "$BASE_COMMIT^{tree}")"
+          echo "HEAD_TREE=$(git rev-parse "HEAD^{tree}")"
+
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          cache: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt update -y
+          sudo apt install -y libdbus-1-dev gnome-keyring libxcb1-dev
+
+      - name: Run cargo fmt
+        run: |
+          cargo fmt
+          git diff --exit-code
+
+      - name: Prove regression fails on base
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp crates/goose/tests/acp_direct_tools_test.rs /tmp/acp_direct_tools_test.rs
+          git checkout --detach "$BASE_COMMIT"
+          cp /tmp/acp_direct_tools_test.rs crates/goose/tests/acp_direct_tools_test.rs
+          set +e
+          cargo test -p goose --test acp_direct_tools_test test_acp_direct_summarize_uses_session_working_dir -- --exact 2>&1 | tee /tmp/base-test.log
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -ne 0
+          grep -F "Error: working_dir is required for summarize" /tmp/base-test.log
+          rm crates/goose/tests/acp_direct_tools_test.rs
+          git checkout --detach "$GITHUB_SHA"
+
+      - name: Run focused regression
+        run: cargo test -p goose --test acp_direct_tools_test test_acp_direct_summarize_uses_session_working_dir -- --exact
+
+      - name: Run goose tests
+        run: cargo test -p goose
+
+      - name: Run goose clippy
+        run: cargo clippy -p goose --all-targets -- -D warnings
+
+      - name: Run workspace check
+        run: cargo check --workspace --locked --all-targets

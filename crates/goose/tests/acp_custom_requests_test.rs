@@ -14,7 +14,7 @@ use goose::acp::server::AcpProviderFactory;
 use goose::providers::base::{MessageStream, Provider};
 use goose_providers::errors::ProviderError;
 use goose_providers::model::ModelConfig;
-use goose_test_support::{EnforceSessionId, IgnoreSessionId};
+use goose_test_support::{EnforceSessionId, ExpectedSessionId, IgnoreSessionId};
 use serial_test::serial;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -183,6 +183,77 @@ fn test_custom_get_tools() {
         let response = result.unwrap();
         let tools = response.get("tools").expect("missing 'tools' field");
         assert!(tools.is_array(), "tools should be array");
+    });
+}
+
+#[test]
+#[serial]
+fn test_custom_call_tool_uses_session_working_dir() {
+    run_test(async move {
+        let expected_session_id = Arc::new(EnforceSessionId::default());
+        let openai = OpenAiFixture::new(
+            vec![(
+                "What does the note say?".to_string(),
+                include_str!("acp_test_data/openai_steer_first.txt"),
+            )],
+            expected_session_id.clone(),
+        )
+        .await;
+        let config_dir = write_acp_global_config(&format!(
+            "GOOSE_MODEL: gpt-4.1\nGOOSE_PROVIDER: openai\nOPENAI_HOST: {}\n",
+            openai.uri()
+        ));
+        let working_dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            working_dir.path().join("note.txt"),
+            "hello from the session",
+        )
+        .unwrap();
+        let config = TestConnectionConfig {
+            cwd: Some(working_dir),
+            current_model: "gpt-4.1".to_string(),
+            data_root: config_dir,
+            ..Default::default()
+        };
+        let mut conn = AcpServerConnection::new(config, openai).await;
+
+        let SessionData { session, .. } = conn.new_session().await.unwrap();
+        let session_id = session.session_id().0.clone();
+        expected_session_id.set(&session_id);
+        send_custom(
+            conn.cx(),
+            "_goose/unstable/session/extensions/add",
+            serde_json::json!({
+                "sessionId": session_id.clone(),
+                "extension": {
+                    "type": "platform",
+                    "name": "summarize",
+                    "description": "Load files/directories and get an LLM summary in a single call",
+                    "displayName": "Summarize",
+                    "bundled": true
+                }
+            }),
+        )
+        .await
+        .expect("summarize extension should be added");
+
+        let response = send_custom(
+            conn.cx(),
+            "_goose/unstable/tools/call",
+            serde_json::json!({
+                "sessionId": session_id,
+                "name": "summarize__summarize",
+                "arguments": {
+                    "paths": ["note.txt"],
+                    "question": "What does the note say?"
+                }
+            }),
+        )
+        .await
+        .expect("summarize tool call should succeed");
+
+        assert_eq!(response["isError"], false, "{response}");
+        assert!(response["content"].to_string().contains("first response"));
     });
 }
 

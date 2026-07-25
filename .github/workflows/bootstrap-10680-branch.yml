@@ -1,0 +1,26 @@
+name: Bootstrap issue 10680 branch
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/bootstrap-10680-branch.yml
+
+permissions:
+  contents: write
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+
+      - name: Create fix branch from upstream main
+        run: |
+          git remote add upstream https://github.com/aaif-goose/goose.git
+          git fetch upstream main
+          git push origin upstream/main:refs/heads/fix/10680-acp-summarize-working-dir
